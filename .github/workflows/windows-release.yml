@@ -1,0 +1,50 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install build tools
+        run: |
+          npm install --global pnpm@11.25.0
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Build frontend and test Windows package handling
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --release
+      - name: Build Windows installer
+        run: pnpm tauri build --target x86_64-pc-windows-msvc
+      - name: Prepare artifacts and SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = New-Item -ItemType Directory -Path release-out -Force
+          $installers = @(Get-ChildItem -LiteralPath src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw "Expected one Windows installer" }
+          Copy-Item -LiteralPath $installers[0].FullName -Destination $out.FullName
+          Copy-Item -LiteralPath LICENSE,NOTICE.md -Destination $out.FullName
+          Copy-Item -LiteralPath public/licenses,share -Destination $out.FullName -Recurse
+          $lines = foreach ($file in Get-ChildItem -LiteralPath $out.FullName -File -Recurse) {
+            $relative = [IO.Path]::GetRelativePath($out.FullName, $file.FullName).Replace('\', '/')
+            "$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $relative"
+          }
+          Set-Content -LiteralPath (Join-Path $out.FullName 'SHA256SUMS.txt') -Encoding ascii -Value $lines
+      - uses: actions/upload-artifact@v4
+        with:
+          name: share-pet-windows-x64
+          path: release-out
+          if-no-files-found: error

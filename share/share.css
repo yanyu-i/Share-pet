@@ -1,0 +1,13 @@
+* { box-sizing: border-box; }
+body { margin: 0; padding: 48px 18px; background: #eef1e8; color: #233f3a; font: 16px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+main { max-width: 640px; margin: auto; padding: 26px; background: #fbfcf4; border: 1px solid #cddbd1; border-radius: 17px; }
+header { font-weight: 700; font-size: 14px; color: #376c65; }
+h1 { margin: 8px 0 0; font-size: clamp(26px, 5vw, 36px); }
+.actions { display: flex; flex-wrap: wrap; gap: 9px; margin: 20px 0; }
+.actions a, button { border-radius: 8px; padding: 7px 13px; border: 1px solid #8aa99e; color: #233f3a; font: inherit; text-decoration: none; cursor: pointer; }
+.primary { background: #245c50; border-color: #245c50; color: white !important; }
+label { display: block; margin: 12px 0; }
+input { display: block; width: 100%; min-width: 0; padding: 7px; border: 1px solid #8aa99e; border-radius: 6px; font: inherit; }
+[hidden] { display: none !important; }
+code { display: block; overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid #14746b; outline-offset: 3px; }

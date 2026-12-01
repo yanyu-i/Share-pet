@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>接收桌宠 · Share Pet</title>
+  <link rel="stylesheet" href="share.css">
+  <script src="share.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>Share Pet</header>
+    <section id="receive" hidden>
+      <h1>接收桌宠</h1>
+      <p>先下载宠物包，再打开 Share Pet 选择刚下载的文件。预览后由你确认安装。</p>
+      <div class="actions">
+        <a class="primary" id="pack">下载宠物包</a>
+        <a id="open">已下载，打开 Share Pet</a>
+      </div>
+      <p id="install-note" hidden>首次使用？<a id="installer">下载 Windows 安装程序</a>。安装后回到此页点「打开 Share Pet」。</p>
+      <details><summary>整包 SHA-256</summary><code id="digest"></code></details>
+    </section>
+    <section id="create" hidden>
+      <h1>制作桌宠分享链接</h1>
+      <p>将导出的宠物包上传到可信的 HTTPS 静态地址，在这里填写地址和整包 SHA-256。</p>
+      <form id="builder">
+        <label>宠物包 HTTPS 地址<input id="pack-url" type="url" required maxlength="2048"></label>
+        <label>整包 SHA-256<input id="sha" required pattern="[0-9a-fA-F]{64}" maxlength="64"></label>
+        <label>Windows 安装程序 HTTPS 地址（可选）<input id="installer-url" type="url" maxlength="2048"></label>
+        <button class="primary">生成链接</button>
+      </form>
+      <p id="problem" role="alert"></p>
+      <label id="result" hidden>分享链接<input id="share-url" readonly></label>
+    </section>
+  </main>
+</body>
+</html>

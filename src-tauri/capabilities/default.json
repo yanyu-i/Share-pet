@@ -1,0 +1,13 @@
+{
+  "identifier": "local",
+  "description": "Allow local desktop and settings windows to listen for app events.",
+  "windows": [
+    "pet",
+    "pet-*",
+    "settings"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

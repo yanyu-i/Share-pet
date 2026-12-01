@@ -1,0 +1,66 @@
+{
+  "productName": "Share Pet",
+  "version": "0.1.0",
+  "identifier": "org.sharepet.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "pet",
+        "create": false,
+        "title": "Q 版大肥鱼",
+        "width": 200,
+        "height": 282,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "shadow": false,
+        "skipTaskbar": true,
+        "center": true
+      },
+      {
+        "label": "settings",
+        "create": false,
+        "title": "一键分享的桌宠",
+        "url": "index.html?settings",
+        "width": 430,
+        "height": 590,
+        "minWidth": 360,
+        "minHeight": 490,
+        "visible": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["pet"] } }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "petpack"
+        ],
+        "name": "Share Pet 本地宠物包",
+        "description": "Share Pet 宠物资源包"
+      }
+    ]
+  }
+}
