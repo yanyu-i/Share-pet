@@ -41,6 +41,20 @@ impl Desk {
         if !self.can_save_pet { return Err("请先备份无法读取的主宠文件".into()); }
         pack::save_atomic(&self.saved, &pet.encode()?)
     }
+
+    fn restore_preset(&mut self) -> Result<()> {
+        if self.pet.uses_builtin_art() && self.pet.poses.is_empty() { return Ok(()); }
+        if !self.can_save_pet { return Err("请先备份无法读取的主宠文件".into()); }
+        let preset = Pet::builtin();
+        let mut pet = self.pet.clone();
+        pet.config.author = preset.config.author;
+        pet.png = preset.png;
+        pet.poses.clear();
+        pack::save_atomic(&self.saved.with_file_name("active-before-preset.petpack"), &self.pet.encode()?)?;
+        self.save_pet(&pet)?;
+        self.pet = pet;
+        Ok(())
+    }
 }
 
 type Shared = Mutex<Desk>;
@@ -265,6 +279,41 @@ async fn set_pet_image(app: AppHandle, pose: Option<Pose>, png: Option<String>) 
         changed(&app);
         Ok(())
     }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn restore_main_preset(app: AppHandle) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Shared>().lock().map_err(|_| "桌宠状态不可用")?.restore_preset()?;
+        changed(&app);
+        Ok(())
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[test]
+fn restore_preset_preserves_main_settings_and_backs_up_custom_art() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut custom = Pet::builtin();
+    custom.config.name = "我的宠物".into();
+    custom.config.size = 230;
+    custom.config.bubbles = false;
+    custom.png = pack::canonical_png(include_bytes!("../../assets/blue-pet.png")).unwrap();
+    custom.poses.insert(Pose::Sleeping, custom.png.clone());
+    let root = dir.path().to_owned();
+    let mut desk = Desk { pet: custom, pending: None, sleeping: false, passthrough: false, issue: None,
+        saved: root.join("active.petpack"), can_save_pet: true, app_data: root.clone(), expected_hash: None,
+        wizard: Vec::new(), started_at: Instant::now() };
+    desk.restore_preset().unwrap();
+    desk.restore_preset().unwrap();
+    let saved = Pet::parse(&pack::read_limited(&desk.saved).unwrap()).unwrap();
+    assert!(saved.uses_builtin_art());
+    assert!(saved.poses.is_empty());
+    assert_eq!(saved.config.name, "我的宠物");
+    assert_eq!(saved.config.size, 230);
+    assert!(!saved.config.bubbles);
+    let backup = Pet::parse(&pack::read_limited(&root.join("active-before-preset.petpack")).unwrap()).unwrap();
+    assert!(!backup.uses_builtin_art());
+    assert!(backup.poses.contains_key(&Pose::Sleeping));
 }
 
 fn decode_pet_image(url: &str) -> Result<Vec<u8>> {
@@ -875,7 +924,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![snapshot, settings, drag, fit_pet, walk_step, context_menu, toggle_sleep,
-            toggle_passthrough, pick_pack, finish_preview, export_pack, pose_preview, set_pet_image,
+            toggle_passthrough, pick_pack, finish_preview, export_pack, pose_preview, set_pet_image, restore_main_preset,
             quota_report, quota_refresh, quota_connect, quota_disconnect, quota_preferences, pet_activity,
             team_report, team_add, team_remove, team_rename, team_resize, team_set, team_recall, export_team, cancel_share, finish_wizard])
         .run(tauri::generate_context!())

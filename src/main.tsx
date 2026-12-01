@@ -40,7 +40,7 @@ function App() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [exported, setExported] = useState<ExportedTeam | null>(null);
-  const [bubbleOpen, setBubbleOpen] = useState(true);
+  const [bubbleMode, setBubbleMode] = useState<"manual" | "auto" | null>(null);
   const bubbleTimer = useRef<number | undefined>(undefined);
   const sequence = useRef(0);
   const pointer = useRef<{ x: number; y: number } | null>(null);
@@ -57,17 +57,18 @@ function App() {
   const { movement } = movementSettings;
   const pose = desk?.pose;
   const passthrough = desk?.passthrough;
-  function showBubble() {
-    setBubbleOpen(true);
+  const showBubble = useCallback((mode: "manual" | "auto") => {
+    setBubbleMode(mode);
     window.clearTimeout(bubbleTimer.current);
-    bubbleTimer.current = window.setTimeout(() => setBubbleOpen(false), 8000);
-  }
+    bubbleTimer.current = window.setTimeout(() => setBubbleMode(null), 8000);
+  }, []);
+  useEffect(() => () => window.clearTimeout(bubbleTimer.current), []);
   const hasBalance = Boolean(desk?.balance);
   const quotaAlert = desk?.quota_alert;
+  const autoBubble = desk?.pet.config.bubbles === true;
   useEffect(() => {
-    if (!panel && (hasBalance || quotaAlert)) showBubble();
-    return () => window.clearTimeout(bubbleTimer.current);
-  }, [hasBalance, quotaAlert]);
+    if (!panel && autoBubble && (hasBalance || quotaAlert)) showBubble("auto");
+  }, [autoBubble, hasBalance, quotaAlert, showBubble]);
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
     const next = await invoke<Desk>("snapshot");
@@ -127,6 +128,7 @@ function App() {
       if (command === "export_pack" && result) setMessage("宠物包已保存。");
       if (command === "export_team" && result) setExported(result as ExportedTeam);
       if (command === "finish_preview" && args?.install && result === true) setMessage("已安装到桌面。");
+      if (command === "restore_main_preset") setMessage("已恢复主宠预设形象。");
     } catch (e) {
       setMessage(String(e));
     } finally {
@@ -139,10 +141,11 @@ function App() {
     const art = (desk.builtin_art || desk.main_pet) && !desk.custom_pose && desk.pose !== "normal" ? poseArt(desk.pose) : undefined;
     return (
     <main className="stage" onContextMenu={e => { e.preventDefault(); void action("context_menu"); }}>
-      {bubbleOpen && desk.pet.config.bubbles && (desk.balance || desk.quota_alert) &&
+      {(bubbleMode === "manual" || (bubbleMode === "auto" && autoBubble && (hasBalance || quotaAlert))) &&
         <div className="quota-alert" style={{ backgroundImage: `url("${bubble.image}")` }} role="status">
           {desk.balance && <><span>{desk.balance[0]}{desk.balance[2] ? " · 上次数据" : ""}</span><strong>{desk.balance[1]}</strong></>}
           {desk.quota_alert && <span>{desk.quota_alert}</span>}
+          {!hasBalance && !quotaAlert && <span>未连接额度服务</span>}
         </div>}
       <button ref={petButton} className={"pet" + (desk.custom_pose || art ? "" : " pose-" + desk.pose)}
         aria-label={desk.pet.config.name + "，单击查看额度"} title="单击查看额度 · 拖动移动 · 右键菜单"
@@ -169,7 +172,7 @@ function App() {
         onClick={e => {
           if (e.detail > 0 && dragged.current) return;
           if (e.detail <= 1) {
-            showBubble();
+            showBubble("manual");
             void invoke("pet_activity").catch(() => {});
           }
           if (desk.sleeping || e.detail > 1 || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -191,9 +194,9 @@ function App() {
   const pet = card?.pet ?? desk.pet;
   return <main className="sheet">
     <header><span className="brand" aria-hidden="true">●</span><strong>Share Pet</strong></header>
-    <h1>{card?.members ? "安装桌宠小队？" : card ? "安装这只桌宠？" : "我的桌宠"}</h1>
+    {card && <h1>{card.members ? "安装桌宠小队？" : "安装这只桌宠？"}</h1>}
     <div className="portrait"><img src={pet.image} alt={pet.config.name + "的预览"} /></div>
-    <h2>{pet.config.name}</h2>
+    {card && <h2>{pet.config.name}</h2>}
     {card ? <>
       <dl><dt>作者（分享者自填）</dt><dd>{pet.config.author}</dd>
         <dt>文件</dt><dd>{card.file}</dd><dt>包大小</dt><dd>{(card.bytes / 1024).toFixed(1)} KiB</dd>
@@ -209,6 +212,9 @@ function App() {
       <div className="controls"><button disabled={busy} onClick={() => void action("cancel_share")}>取消</button>
         <button className="primary" disabled={busy} onClick={() => void action("pick_pack")}>选择文件</button></div>
     </section> : desk.wizard.length ? <ShareWizard providers={desk.wizard} done={() => void action("finish_wizard")} /> : <>
+      <div className="controls preset-actions">
+        <button type="button" disabled={busy} onClick={() => void action("restore_main_preset")}>恢复主宠预设形象</button>
+      </div>
       <TeamPanel base={desk.pet.image} revision={desk} builtin={desk.builtin_art} />
       <RotationPanel />
       <BubblePanel {...bubble} />

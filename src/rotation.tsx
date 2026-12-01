@@ -38,7 +38,7 @@ export function useRotation(active: boolean, base: string, keyboard: string | nu
       setIndex(current => (current + 1 + Math.floor(Math.random() * (count - 1))) % count);
     }, rotation.seconds * 1000);
     return () => window.clearInterval(timer);
-  }, [active, rotation, count]);
+  }, [active, base, rotation, count]);
   return rotation.enabled ? choices[index] || base : base;
 }
 
