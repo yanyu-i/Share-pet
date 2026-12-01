@@ -1,32 +1,22 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { usePetSetting } from "./pet-settings";
 
-const key = "share-pet-movement-v1";
 type Movement = { enabled: boolean; seconds: number; random: boolean; asleep: boolean; resting: boolean };
 const defaults: Movement = { enabled: true, seconds: 20, random: true, asleep: false, resting: false };
 
-function read(): Movement {
-  try {
-    const value = JSON.parse(localStorage.getItem(key) ?? "null") as Movement | null;
+function parse(input: unknown) {
+    const value = input as Movement | null;
     if (value && Number.isInteger(value.seconds) && value.seconds >= 1 && value.seconds <= 86399 &&
         [value.enabled, value.random, value.asleep, value.resting].every(flag => typeof flag === "boolean")) return value;
-  } catch { /* The desktop can still use its default if storage is unavailable. */ }
-  return defaults;
 }
 
-export function useMovement() {
-  const [movement, setMovement] = useState(read);
+export function useMovement(scope: string) {
+  const setting = usePetSetting("movement", scope, defaults, parse);
+  const movement = setting.value;
   const [error, setError] = useState("");
-  useEffect(() => {
-    const changed = (event: StorageEvent) => {
-      if (event.key === key || event.key === null) setMovement(read());
-    };
-    window.addEventListener("storage", changed);
-    return () => window.removeEventListener("storage", changed);
-  }, []);
   function save(value: Movement) {
     try {
-      localStorage.setItem(key, JSON.stringify(value));
-      setMovement(value);
+      setting.save(value);
       setError("");
     } catch { setError("无法保存自动移动设置。"); }
   }

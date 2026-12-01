@@ -3,33 +3,23 @@ import happy from "../assets/preset/pose-happy.png";
 import keyboardArt from "../assets/preset/pose-keyboard.png";
 import sleeping from "../assets/preset/pose-sleeping.png";
 import tired from "../assets/preset/pose-tired.png";
+import { usePetSetting } from "./pet-settings";
 
-const storageKey = "share-pet-rotation-v1";
 type Rotation = { enabled: boolean; seconds: number; images: { name: string; url: string }[] };
 const defaults: Rotation = { enabled: true, seconds: 180, images: [] };
 const presetArt: Partial<Record<string, string>> = { happy, keyboard: keyboardArt, sleeping, tired };
 export const poseArt = (pose: string) => presetArt[pose];
 
-function readRotation(): Rotation {
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null") as Rotation | null;
+function parse(value: unknown) {
+    const saved = value as Rotation | null;
     if (saved && typeof saved.enabled === "boolean" && Number.isInteger(saved.seconds) &&
         saved.seconds >= 1 && saved.seconds <= 86399 && Array.isArray(saved.images)) return saved;
-  } catch { /* Fall back when storage is unavailable or the preference is invalid. */ }
-  return defaults;
 }
 
-export function useRotation(active: boolean, base: string, keyboard: string | null, builtin: boolean, main: boolean) {
-  const [rotation, setRotation] = useState(readRotation);
+export function useRotation(scope: string, active: boolean, base: string, keyboard: string | null, preset: boolean) {
+  const { value: rotation } = usePetSetting("rotation", scope, defaults, parse);
   const [index, setIndex] = useState(0);
-  useEffect(() => {
-    function update(event: StorageEvent) {
-      if (event.key === storageKey || event.key === null) setRotation(readRotation());
-    }
-    window.addEventListener("storage", update);
-    return () => window.removeEventListener("storage", update);
-  }, []);
-  const choices = [base, keyboard || (builtin || main ? keyboardArt : ""), ...(builtin || main ? rotation.images.map(image => image.url) : [])].filter(Boolean);
+  const choices = [base, keyboard || (preset ? keyboardArt : ""), ...rotation.images.map(image => image.url)].filter(Boolean);
   const count = choices.length;
   useEffect(() => {
     setIndex(0);
@@ -57,8 +47,9 @@ async function thumbnail(file: File): Promise<string> {
   } finally { bitmap.close(); }
 }
 
-export function RotationPanel() {
-  const [rotation, setRotation] = useState(readRotation);
+export function RotationPanel({ scope }: { scope: string }) {
+  const setting = usePetSetting("rotation", scope, defaults, parse);
+  const rotation = setting.value;
   const [minutes, setMinutes] = useState(String(Math.floor(rotation.seconds / 60)));
   const [seconds, setSeconds] = useState(String(rotation.seconds % 60));
   const [status, setStatus] = useState("");
@@ -66,8 +57,7 @@ export function RotationPanel() {
 
   function save(value: Rotation) {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(value));
-      setRotation(value);
+      setting.save(value);
       setStatus("已保存。");
     } catch { setStatus("保存失败。请检查本地空间或先移除一张轮换图。"); }
   }

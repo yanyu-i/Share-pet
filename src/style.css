@@ -19,7 +19,6 @@
 header { display: flex; align-items: center; gap: 9px; font-size: 14px; }
 .brand { color: #499c9b; }
 .sheet > .portrait { margin-top: 12px; }
-.preset-actions { margin-top: 10px; }
 h1 { font-size: 27px; margin: 16px 0; } h2 { margin: 12px 0; font-size: 20px; }
 .portrait { display: grid; place-items: center; min-height: 136px; border-radius: 18px; background: #dcece4; }
 .portrait img { width: 112px; height: 112px; object-fit: contain; }
@@ -71,7 +70,7 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; } dd { margi
 .quota-account h3 { margin: 4px 0; font-size: 16px; }
 .pet-heading { align-items: center; }
 .pet-heading h3 { overflow-wrap: anywhere; }
-.new-pet-form > details { margin-block: 10px; }
+.new-pet-images { margin-block: 10px; }
 .pet-size { display: flex; gap: 10px; align-items: center; margin: 8px 0; }
 .pet-size label, .pet-size output { white-space: nowrap; font-size: 13px; }
 .pet-size output { min-width: 49px; text-align: right; font-variant-numeric: tabular-nums; }

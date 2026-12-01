@@ -3,10 +3,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { names, type Provider } from "./quota-panel";
 import { ImageEditor, imageLabels, usePetImage, type ImageSlot } from "./image-editor";
-import { poseArt } from "./rotation";
+import { poseArt, RotationPanel } from "./rotation";
+import { BubblePanel } from "./bubble";
+import { MovementPanel, useMovement } from "./movement";
+import { forgetPetSettings } from "./pet-settings";
 import builtinBase from "../assets/preset/dafeiyu-front.png";
 
-type TeamRow = { slot: number; name: string; provider: Provider | null; hidden: boolean; size: number };
+type TeamRow = { slot: number; name: string; provider: Provider | null; hidden: boolean; size: number;
+  settings_key: string; sleeping: boolean; passthrough: boolean };
 type DraftImages = Partial<Record<ImageSlot, string>>;
 
 function SizeSlider({ pet, disabled, onError }: { pet: TeamRow; disabled: boolean; onError: (message: string) => void }) {
@@ -44,37 +48,24 @@ function SizeSlider({ pet, disabled, onError }: { pet: TeamRow; disabled: boolea
   </div>;
 }
 
-function NewPetForm({ disabled, base, builtin, revision, create }: {
+function NewPetForm({ disabled, create }: {
   disabled: boolean;
-  base: string;
-  builtin: boolean;
-  revision: object;
-  create: (name: string, provider: Provider | null, preset: boolean, images: DraftImages) => Promise<boolean>;
+  create: (name: string, provider: Provider | null, images: DraftImages) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
   const [provider, setProvider] = useState<Provider | null>(null);
   const [slot, setSlot] = useState<ImageSlot>("normal");
   const [preset, setPreset] = useState(true);
   const [images, setImages] = useState<DraftImages>({});
-  const [inherited, setInherited] = useState<{ slot: ImageSlot; revision: object; image: string } | null>(null);
   const [cutout, setCutout] = useState(true);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState("");
   const prepare = usePetImage();
   const blocked = disabled || processing;
   const image = images[slot];
-  const inheritedImage = !preset && inherited?.slot === slot && inherited.revision === revision ? inherited.image : "";
-  const preview = image || images.normal || inheritedImage ||
-    ((preset || builtin) && poseArt(slot === "bored" ? "keyboard" : slot)) || (preset ? builtinBase : base);
-
-  useEffect(() => {
-    if (preset || slot === "normal" || image || images.normal) return;
-    let current = true;
-    void invoke<{ image: string; custom: boolean }>("pose_preview", { pose: slot }).then(pose => {
-      if (current && pose.custom) setInherited({ slot, revision, image: pose.image });
-    }).catch(() => {});
-    return () => { current = false; };
-  }, [preset, slot, revision, image, images.normal]);
+  const preview = image || images.normal || poseArt(slot === "bored" ? "keyboard" : slot) || builtinBase;
+  const hasImages = Object.values(images).some(Boolean);
+  const cannotCreate = blocked || (!preset && (!hasImages || Boolean(error)));
 
   async function selectImage(file: File) {
     setProcessing(true);
@@ -89,10 +80,11 @@ function NewPetForm({ disabled, base, builtin, revision, create }: {
 
   return <form className="new-pet-form" onSubmit={async e => {
     e.preventDefault();
-    if (blocked || error || !(await create(name, provider, preset, images))) return;
+    if (cannotCreate || !(await create(name, provider, preset ? {} : images))) return;
     setName("");
     setImages({});
     setSlot("normal");
+    setPreset(true);
     setError("");
   }}>
     <h3>新建桌宠</h3>
@@ -103,14 +95,13 @@ function NewPetForm({ disabled, base, builtin, revision, create }: {
         <option value="">跟随主厂商</option>
         {(Object.keys(names) as Provider[]).map(id => <option key={id} value={id}>{names[id]}</option>)}
       </select></label>
-      <label>起始形象<select disabled={blocked} value={preset ? "preset" : "main"}
+      <label>起始形象<select disabled={blocked} value={preset ? "preset" : "edit"}
         onChange={e => setPreset(e.target.value === "preset")}>
         <option value="preset">大肥鱼预设</option>
-        <option value="main">沿用主宠形象</option>
+        <option value="edit">编辑桌宠形象</option>
       </select></label>
     </div>
-    <details>
-      <summary>自定义形象{Object.values(images).some(Boolean) ? "（已选图片）" : ""}</summary>
+    {!preset && <div className="new-pet-images">
       <label>形象类型<select value={slot} disabled={blocked} onChange={e => setSlot(e.target.value as ImageSlot)}>
         {(Object.keys(imageLabels) as ImageSlot[]).map(key =>
           <option key={key} value={key}>{imageLabels[key]}{images[key] ? "（已选）" : ""}</option>)}
@@ -130,17 +121,27 @@ function NewPetForm({ disabled, base, builtin, revision, create }: {
         <p role="alert">{error}</p>
         <button type="button" disabled={blocked} onClick={() => setError("")}>放弃这次上传</button>
       </>}
-    </details>
-    <button className="primary" type="submit" disabled={blocked || Boolean(error)}>创建桌宠</button>
+    </div>}
+    <button className="primary" type="submit" disabled={cannotCreate}>创建桌宠</button>
   </form>;
 }
 
-export function TeamPanel({ base, revision, builtin }: { base: string; revision: object; builtin: boolean }) {
+function PetPreferences({ scope }: { scope: string }) {
+  const movement = useMovement(scope);
+  return <>
+    <RotationPanel scope={scope} />
+    <BubblePanel scope={scope} />
+    <MovementPanel {...movement} />
+  </>;
+}
+
+export function TeamPanel({ revision }: { revision: object }) {
   const [pets, setPets] = useState<TeamRow[]>([]);
   const [editing, setEditing] = useState<{ slot: number; name: string } | null>(null);
   const [removing, setRemoving] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -162,9 +163,11 @@ export function TeamPanel({ base, revision, builtin }: { base: string; revision:
   async function execute(command: string, argument: Record<string, unknown>) {
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       await invoke(command, argument);
       if (command === "team_rename") setEditing(null);
+      if (command === "restore_main_preset") setNotice("已恢复主宠预设形象。");
       return true;
     } catch (failure) {
       setError(String(failure));
@@ -175,12 +178,12 @@ export function TeamPanel({ base, revision, builtin }: { base: string; revision:
   }
 
   function update(pet: TeamRow, nextProvider: Provider | null, hidden: boolean) {
-    void execute("team_set", { slot: pet.slot, entry: { provider: nextProvider, hidden } });
+    void execute("team_set", { slot: pet.slot, provider: nextProvider, hidden });
   }
 
   return <details className="quota-panel team-panel" open>
     <summary>桌宠小队{pets.length ? `（${pets.length}/6）` : ""}</summary>
-    {pets.map(pet => <section className="quota-account" key={pet.slot}>
+    {pets.map(pet => <section className="quota-account" key={pet.settings_key}>
       <div className="controls pet-heading">
         <h3>{pet.name}{pet.slot === 0 && <small> · 主宠</small>}</h3>
         {editing?.slot !== pet.slot && <button type="button" disabled={busy}
@@ -205,27 +208,35 @@ export function TeamPanel({ base, revision, builtin }: { base: string; revision:
         </select></label>
         <button disabled={busy} onClick={() => update(pet, pet.provider, !pet.hidden)}>{pet.hidden ? "显示" : "隐藏"}</button>
         <button disabled={busy} onClick={() => void execute("team_recall", { slot: pet.slot })}>召回</button>
+        <button disabled={busy} aria-pressed={pet.sleeping}
+          onClick={() => void execute("toggle_sleep", { slot: pet.slot })}>{pet.sleeping ? "唤醒" : "让它睡觉"}</button>
+        <button disabled={busy} aria-pressed={pet.passthrough}
+          onClick={() => void execute("toggle_passthrough", { slot: pet.slot })}>{pet.passthrough ? "恢复鼠标交互" : "开启点击穿透"}</button>
         {pet.slot !== 0 && <button className="danger" disabled={busy}
           aria-label={`删除 ${pet.name}`} onClick={() => setRemoving(pet.slot)}>删除</button>}
       </div>
       <SizeSlider pet={pet} disabled={busy} onError={setError} />
-      {pet.slot === 0 && <details>
-        <summary>编辑主宠形象</summary>
-        <ImageEditor base={base} revision={revision} blocked={busy} />
-      </details>}
+      {pet.slot === 0 && <button type="button" disabled={busy}
+        onClick={() => void execute("restore_main_preset", {})}>恢复主宠预设形象</button>}
+      <ImageEditor petSlot={pet.slot} revision={revision} blocked={busy} />
+      <PetPreferences scope={pet.settings_key} />
       {removing === pet.slot && <>
         <p>删除「{pet.name}」？</p>
         <div className="controls">
           <button onClick={() => setRemoving(null)}>取消</button>
           <button className="danger" disabled={busy} onClick={() => {
             setRemoving(null);
-            void execute("team_remove", { slot: pet.slot });
+            void execute("team_remove", { slot: pet.slot }).then(removed => {
+              if (removed) {
+                try { forgetPetSettings(pet.settings_key); } catch { /* Storage may be unavailable. */ }
+              }
+            });
           }}>确认删除</button>
         </div>
       </>}
     </section>)}
-    <NewPetForm disabled={busy || pets.length === 0 || pets.length >= 6} base={base} builtin={builtin} revision={revision}
-      create={(name, provider, preset, images) => execute("team_add", { name, provider, preset, images })} />
-    {error && !editing && <p role="status">{error}</p>}
+    <NewPetForm disabled={busy || pets.length === 0 || pets.length >= 6}
+      create={(name, provider, images) => execute("team_add", { name, provider, images })} />
+    {(notice || (error && !editing)) && <p role="status">{notice || error}</p>}
   </details>;
 }

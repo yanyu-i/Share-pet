@@ -1,15 +1,27 @@
 use crate::{pack::{self, Pet, Result}, quota::Provider};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::SystemTime};
 use tauri::{AppHandle, PhysicalPosition, WebviewWindow, WebviewWindowBuilder};
 
 pub const MAX_PETS: u8 = 6;
 pub type TeamState = Mutex<Team>;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Entry {
     pub provider: Option<Provider>,
     pub hidden: bool,
+    #[serde(default)]
+    pub(crate) generation: Option<u128>,
+    #[serde(skip)]
+    pub sleeping: bool,
+    #[serde(skip)]
+    pub passthrough: bool,
+}
+
+impl Entry {
+    pub fn new(provider: Option<Provider>) -> Self {
+        Self { provider, generation: Some(SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()), ..Self::default() }
+    }
 }
 
 #[derive(Serialize)]
@@ -19,6 +31,9 @@ pub struct TeamRow {
     provider: Option<Provider>,
     hidden: bool,
     size: u16,
+    settings_key: String,
+    sleeping: bool,
+    passthrough: bool,
 }
 
 pub struct Team {
@@ -75,7 +90,7 @@ impl Team {
                 BTreeMap::new()
             }
         };
-        entries.entry(0).or_insert(Entry { provider: None, hidden: false });
+        entries.entry(0).or_default();
         let mut pets = BTreeMap::new();
         for &slot in entries.keys().filter(|&&slot| slot != 0) {
             let path = root.join(format!("pet-{slot}.petpack"));
@@ -95,6 +110,19 @@ impl Team {
         self.entries.get(&slot).copied().ok_or_else(|| "找不到这只宠物".into())
     }
 
+    pub fn runtime(&mut self, slot: u8) -> Result<&mut Entry> {
+        self.entries.get_mut(&slot).ok_or_else(|| "找不到这只宠物".into())
+    }
+
+    pub fn settings_key(&self, slot: u8, entry: Entry) -> String {
+        let profile = self.root.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(generation) = entry.generation {
+            format!("{profile}:{slot}:{generation}")
+        } else {
+            format!("legacy:{profile}:{slot}")
+        }
+    }
+
     pub fn image_source<'a>(&'a self, slot: u8, main: &'a Pet) -> Result<&'a Pet> {
         if slot == 0 { Ok(main) } else { self.pets.get(&slot).ok_or_else(|| "找不到这只宠物".into()) }
     }
@@ -102,7 +130,9 @@ impl Team {
     pub fn rows(&self, main: &Pet) -> Vec<TeamRow> {
         self.entries.iter().filter(|(slot, _)| **slot == 0 || self.pets.contains_key(slot)).map(|(&slot, entry)| {
             let pet = self.pets.get(&slot).unwrap_or(main);
-            TeamRow { slot, name: pet.config.name.clone(), provider: entry.provider, hidden: entry.hidden, size: pet.config.size }
+            TeamRow { slot, name: pet.config.name.clone(), provider: entry.provider, hidden: entry.hidden,
+                size: pet.config.size, settings_key: self.settings_key(slot, *entry),
+                sleeping: entry.sleeping, passthrough: entry.passthrough }
         }).collect()
     }
 
@@ -135,7 +165,7 @@ impl Team {
         let path = self.root.join(format!("pet-{slot}.petpack"));
         pack::save_atomic(&path, &pet.encode()?)?;
         let mut entries = self.entries.clone();
-        entries.insert(slot, Entry { provider, hidden: false });
+        entries.insert(slot, Entry::new(provider));
         if let Err(error) = self.commit(entries) {
             let _ = std::fs::remove_file(&path);
             return Err(error);
@@ -153,18 +183,17 @@ impl Team {
     }
 
     pub fn rename(&mut self, slot: u8, name: String) -> Result<()> {
-        let pet = self.pets.get_mut(&slot).ok_or("找不到这只宠物")?;
-        let mut next = pet.clone();
-        next.config.name = name;
-        pack::save_atomic(&self.root.join(format!("pet-{slot}.petpack")), &next.encode()?)?;
-        *pet = next;
-        Ok(())
+        self.edit_pet(slot, |pet| { pet.config.name = name; Ok(()) })
     }
 
     pub fn resize(&mut self, slot: u8, size: u16) -> Result<()> {
+        self.edit_pet(slot, |pet| { pet.config.size = size; Ok(()) })
+    }
+
+    pub fn edit_pet(&mut self, slot: u8, edit: impl FnOnce(&mut Pet) -> Result<()>) -> Result<()> {
         let pet = self.pets.get_mut(&slot).ok_or("找不到这只宠物")?;
         let mut next = pet.clone();
-        next.config.size = size;
+        edit(&mut next)?;
         pack::save_atomic(&self.root.join(format!("pet-{slot}.petpack")), &next.encode()?)?;
         *pet = next;
         Ok(())
@@ -217,6 +246,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn per_pet_settings_identity_survives_reload_but_not_slot_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut team = Team::open(root.into()).unwrap();
+        let pet = Pet::builtin();
+        let (one, _) = team.add(pet.clone(), None, None).unwrap();
+        let (two, _) = team.add(pet.clone(), None, None).unwrap();
+        let key = team.settings_key(one, team.get(one).unwrap());
+        assert_ne!(key, team.settings_key(two, team.get(two).unwrap()));
+        team.runtime(one).unwrap().sleeping = true;
+        team.runtime(one).unwrap().passthrough = true;
+        assert!(!team.get(two).unwrap().sleeping);
+        assert!(!team.get(two).unwrap().passthrough);
+        let mut saved = Team::open(root.into()).unwrap();
+        assert_eq!(key, saved.settings_key(one, saved.get(one).unwrap()));
+        assert!(!saved.get(one).unwrap().passthrough);
+        saved.remove(one).unwrap();
+        let (reused, _) = saved.add(pet, None, None).unwrap();
+        assert_eq!(reused, one);
+        assert_ne!(key, saved.settings_key(reused, saved.get(reused).unwrap()));
+    }
+
+    #[test]
     fn names_persist_and_allow_duplicates() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -264,7 +316,7 @@ mod tests {
             assert_eq!(team.add(main.clone(), Some(Provider::DeepSeek), None).unwrap().0, slot);
         }
         assert!(team.add(main.clone(), None, None).is_err());
-        team.update(1, Entry { provider: Some(Provider::OpenRouter), hidden: true }).unwrap();
+        team.update(1, Entry { provider: Some(Provider::OpenRouter), hidden: true, ..team.get(1).unwrap() }).unwrap();
         let reopened = Team::open(dir.path().into()).unwrap();
         assert_eq!(reopened.rows(&main).len(), usize::from(MAX_PETS));
         assert_eq!(reopened.get(1).unwrap().provider, Some(Provider::OpenRouter));
@@ -281,7 +333,7 @@ mod tests {
         for slot in 1..MAX_PETS {
             assert_eq!(team.add(main.clone(), Some(Provider::DeepSeek), None).unwrap().0, slot);
         }
-        team.update(2, Entry { provider: Some(Provider::DeepSeek), hidden: true }).unwrap();
+        team.update(2, Entry { provider: Some(Provider::DeepSeek), hidden: true, ..team.get(2).unwrap() }).unwrap();
         assert!(team.remove(0).is_err());
         assert!(team.remove(2).unwrap());
         assert!(team.remove(2).is_err());

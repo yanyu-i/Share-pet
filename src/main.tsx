@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { BubblePanel, useBubble } from "./bubble";
+import { useBubble } from "./bubble";
 import { QuotaPanel, names, type Provider } from "./quota-panel";
 import { TeamPanel } from "./team-panel";
-import { poseArt, RotationPanel, useRotation } from "./rotation";
-import { MovementPanel, useMovement } from "./movement";
+import { poseArt, useRotation } from "./rotation";
+import { useMovement } from "./movement";
 import { ShareWizard } from "./share-wizard";
 import "./style.css";
 
@@ -17,11 +17,37 @@ type ExportedTeam = { file: string; sha256: string };
 type Desk = { pet: Pet; sleeping: boolean; passthrough: boolean; preview: Card | null; issue: string | null;
   pose: string; quota_alert: string | null; balance: [string, string, boolean] | null; custom_pose: boolean;
   builtin_art: boolean; main_pet: boolean;
+  settings_key: string;
   keyboard: string | null;
   expected_hash: string | null; wizard: Provider[] };
 const poseMarker: Record<string, string> = { happy: "♥", bored: "…", tired: "↓", starving: "!", sleeping: "Zz" };
 const panel = new URLSearchParams(location.search).has("settings");
 document.body.className = panel ? "panel" : "desktop";
+
+function AutostartSetting() {
+  const [enabled, setEnabled] = useState<boolean>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    void invoke<boolean>("autostart_enabled").then(setEnabled).catch(error => setError(String(error)));
+  }, []);
+
+  async function save(next: boolean) {
+    setSaving(true);
+    setError("");
+    try {
+      await invoke("set_autostart", { enabled: next });
+      setEnabled(next);
+    } catch (error) { setError(String(error)); }
+    finally { setSaving(false); }
+  }
+
+  return <section className="quota-panel">
+    <label><input type="checkbox" className="rotation-switch" checked={enabled ?? false} disabled={saving || enabled === undefined}
+      onChange={e => void save(e.target.checked)} /> 开机自启动</label>
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}
 
 function App() {
   const [desk, setDesk] = useState<Desk | null>(null);
@@ -35,8 +61,9 @@ function App() {
     }).catch(() => {});
     return () => { current = false; };
   }, [requestedSize]);
-  const rotated = useRotation(!panel && desk?.pose === "normal", desk?.pet.image ?? "", desk?.keyboard ?? null,
-    Boolean(desk?.builtin_art), Boolean(desk?.main_pet));
+  const scope = panel ? "" : desk?.settings_key ?? "";
+  const rotated = useRotation(scope, !panel && desk?.pose === "normal", desk?.pet.image ?? "", desk?.keyboard ?? null,
+    Boolean(desk?.builtin_art || desk?.main_pet));
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [exported, setExported] = useState<ExportedTeam | null>(null);
@@ -52,9 +79,8 @@ function App() {
     return () => window.removeEventListener("blur", reset);
   }, []);
   const petButton = useRef<HTMLButtonElement | null>(null);
-  const bubble = useBubble();
-  const movementSettings = useMovement();
-  const { movement } = movementSettings;
+  const bubble = useBubble(scope);
+  const { movement } = useMovement(scope);
   const pose = desk?.pose;
   const passthrough = desk?.passthrough;
   const showBubble = useCallback((mode: "manual" | "auto") => {
@@ -128,7 +154,6 @@ function App() {
       if (command === "export_pack" && result) setMessage("宠物包已保存。");
       if (command === "export_team" && result) setExported(result as ExportedTeam);
       if (command === "finish_preview" && args?.install && result === true) setMessage("已安装到桌面。");
-      if (command === "restore_main_preset") setMessage("已恢复主宠预设形象。");
     } catch (e) {
       setMessage(String(e));
     } finally {
@@ -212,21 +237,14 @@ function App() {
       <div className="controls"><button disabled={busy} onClick={() => void action("cancel_share")}>取消</button>
         <button className="primary" disabled={busy} onClick={() => void action("pick_pack")}>选择文件</button></div>
     </section> : desk.wizard.length ? <ShareWizard providers={desk.wizard} done={() => void action("finish_wizard")} /> : <>
-      <div className="controls preset-actions">
-        <button type="button" disabled={busy} onClick={() => void action("restore_main_preset")}>恢复主宠预设形象</button>
-      </div>
-      <TeamPanel base={desk.pet.image} revision={desk} builtin={desk.builtin_art} />
-      <RotationPanel />
-      <BubblePanel {...bubble} />
-      <MovementPanel {...movementSettings} />
-      <div className="controls"><button disabled={busy} aria-pressed={desk.sleeping} onClick={() => void action("toggle_sleep")}>{desk.sleeping ? "唤醒桌宠" : "让它睡觉"}</button>
-        <button disabled={busy} aria-pressed={desk.passthrough} onClick={() => void action("toggle_passthrough")}>{desk.passthrough ? "恢复鼠标交互" : "开启点击穿透"}</button></div>
-      <p>{desk.passthrough ? "桌宠已穿透鼠标。可在此处或系统托盘恢复。" : "拖动移动，右键打开菜单。可从系统托盘召回。"}</p>
+      <TeamPanel revision={desk} />
+      <p>拖动桌宠移动，右键打开菜单。可从系统托盘召回小队或恢复鼠标交互。</p>
       <div className="actions"><button disabled={busy} onClick={() => void action("pick_pack")}>打开宠物包</button>
         <button disabled={busy} onClick={() => void action("export_pack")}>导出宠物包</button>
         <button className="primary" disabled={busy} onClick={() => void action("export_team")}>导出小队包</button></div>
       {exported && <p role="status">已保存 {exported.file}。分享页校验和 <code>{exported.sha256}</code></p>}
       <QuotaPanel />
+      <AutostartSetting />
     </>}
     <div role="status">{message || desk.issue}</div>
   </main>;

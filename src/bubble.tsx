@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { usePetSetting } from "./pet-settings";
 
-const key = "share-pet-bubble-v1";
 const presets = [
   ["hearts", "粉色爱心"], ["crystal", "梦幻水晶"], ["sakura", "樱花灯笼"],
   ["sleep", "熟睡小龙"], ["moon", "月亮云朵"], ["burst", "漫画惊叹"],
@@ -8,29 +8,21 @@ const presets = [
 
 const defaults = { selected: "hearts", customImage: "" };
 
-function read(): typeof defaults {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+function parse(value: unknown) {
+    const saved = value as typeof defaults | null;
     if (saved && typeof saved.selected === "string" && typeof saved.customImage === "string") return saved;
-  } catch { /* A missing or invalid setting uses the default. */ }
-  return defaults;
 }
 
-export function useBubble() {
-  const [style, setStyle] = useState(read);
+export function useBubble(scope: string) {
+  const setting = usePetSetting("bubble", scope, defaults, parse);
+  const style = setting.value;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  useEffect(() => {
-    const update = (e: StorageEvent) => { if (e.key === key || e.key === null) setStyle(read()); };
-    window.addEventListener("storage", update);
-    return () => window.removeEventListener("storage", update);
-  }, []);
 
   function save(selected: string, customImage = style.customImage) {
     const next = { selected, customImage };
     try {
-      localStorage.setItem(key, JSON.stringify(next));
-      setStyle(next);
+      setting.save(next);
       setError("");
     } catch { setError("无法保存气泡样式，请重试。"); }
   }
@@ -59,7 +51,8 @@ export function useBubble() {
   return { image: custom ? style.customImage : "/bubbles/" + preset + ".png", preset, custom, hasCustom, save, upload, loading, error };
 }
 
-export function BubblePanel({ image, preset, custom, hasCustom, save, upload, loading, error }: ReturnType<typeof useBubble>) {
+export function BubblePanel({ scope }: { scope: string }) {
+  const { image, preset, custom, hasCustom, save, upload, loading, error } = useBubble(scope);
   return <details className="quota-panel">
     <summary>额度气泡样式</summary>
     <label>样式<select value={custom ? "custom" : preset} disabled={loading} onChange={e => save(e.target.value)}>
@@ -73,7 +66,7 @@ export function BubblePanel({ image, preset, custom, hasCustom, save, upload, lo
         if (file) void upload(file);
         e.currentTarget.value = "";
       }} /></label>
-    <p>样式应用于本机所有桌宠。建议使用横向图片，把中间留给额度文字。</p>
+    <p>建议使用横向图片，把中间留给额度文字。</p>
     {error && <p role="alert">{error}</p>}
   </details>;
 }

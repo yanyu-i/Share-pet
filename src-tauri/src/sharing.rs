@@ -136,7 +136,7 @@ pub fn apply_team(base: &Path, bundle: &Bundle) -> Result<(Team, PathBuf)> {
     for (slot, (pet, provider)) in bundle.pets.iter().enumerate() {
         let path = if slot == 0 { saved.clone() } else { staged.path().join(format!("pet-{slot}.petpack")) };
         pack::save_atomic(&path, &pet.encode()?)?;
-        entries.insert(slot as u8, Entry { provider: *provider, hidden: false });
+        entries.insert(slot as u8, Entry::new(*provider));
     }
     let json = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
     pack::save_atomic(&staged.path().join("team.json"), &json)?;
