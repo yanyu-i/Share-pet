@@ -218,7 +218,7 @@ async fn query(client: &Client, provider: Provider, key: &str) -> std::result::R
 
 async fn query_at(client: &Client, provider: Provider, endpoint: &str, key: &str) -> std::result::Result<Sample, RequestError> {
     let mut response = client.get(endpoint).bearer_auth(key).send().await
-        .map_err(|e| if e.is_timeout() { "连接超时，请重试" } else { "无法连接厂商，请检查网络" })?;
+        .map_err(|e| if e.is_timeout() { "连接超时，请重试" } else { "无法连接厂商。请检查网络或系统代理，暂不支持 PAC 自动代理。" })?;
     match response.status() {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err("厂商拒绝了这个 Key，请确认 Key 和站点".into()),
         StatusCode::TOO_MANY_REQUESTS => {
@@ -332,16 +332,22 @@ pub struct Quota {
     client: Client,
     location: PathBuf,
     namespace: String,
+    can_save: bool,
     inner: Mutex<Inner>,
 }
 
 impl Quota {
-    pub fn open(location: PathBuf, namespace: String) -> Result<Self> {
+    pub fn open(location: PathBuf, namespace: String, issues: &mut Vec<String>) -> Result<Self> {
+        let mut can_save = true;
         let preferences = match std::fs::read(&location) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "额度设置内容无效")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Preferences::default(),
-            Err(_) => return Err("无法读取额度设置".into()),
-        };
+            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Preferences::default()),
+            Err(_) => None,
+        }.unwrap_or_else(|| {
+            can_save = pack::preserve_bad(&location).is_ok();
+            issues.push(format!("无法读取额度设置，暂用默认值。{}", if can_save { "原文件已备份" } else { "原文件保留，暂不能保存额度设置" }));
+            Preferences::default()
+        });
         let entries = Provider::ALL.into_iter().map(|provider| {
             let mut entry = Entry::default();
             match get_key(&namespace, provider) {
@@ -350,10 +356,10 @@ impl Quota {
             }
             (provider, entry)
         }).collect();
-        let client = Client::builder().https_only(true).no_proxy().redirect(reqwest::redirect::Policy::none())
+        let client = Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(9)).connect_timeout(Duration::from_secs(5))
             .build().map_err(|_| "无法初始化额度网络客户端")?;
-        Ok(Self { client, location, namespace, inner: Mutex::new(Inner { entries, preferences }) })
+        Ok(Self { client, location, namespace, can_save, inner: Mutex::new(Inner { entries, preferences }) })
     }
 
     pub fn configure(&self, preferences: Preferences) -> Result<()> {
@@ -366,6 +372,7 @@ impl Quota {
             }
         }
         let mut inner = self.inner.lock().map_err(|_| "额度状态不可用")?;
+        if !self.can_save { return Err("请先备份无法读取的额度设置".into()); }
         let bytes = serde_json::to_vec(&preferences).map_err(|_| "额度设置格式无效")?;
         pack::save_atomic(&self.location, &bytes)?;
         inner.preferences = preferences;
@@ -488,7 +495,7 @@ impl Quota {
 #[test]
 fn only_the_effective_provider_drives_the_pet() {
     let dir = tempfile::tempdir().unwrap();
-    let quota = Quota::open(dir.path().join("quota.json"), "org.sharepet.quota-unit".into()).unwrap();
+    let quota = Quota::open(dir.path().join("quota.json"), "org.sharepet.quota-unit".into(), &mut Vec::new()).unwrap();
     {
         let mut state = quota.inner.lock().unwrap();
         state.preferences.primary = Some(Provider::DeepSeek);

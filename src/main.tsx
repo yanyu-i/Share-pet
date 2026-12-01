@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ImageEditor } from "./image-editor";
+import { BubblePanel, useBubble } from "./bubble";
 import { QuotaPanel, names, type Provider } from "./quota-panel";
 import { TeamPanel } from "./team-panel";
 import { poseArt, RotationPanel, useRotation } from "./rotation";
@@ -16,6 +16,7 @@ type Card = { id: string; file: string; bytes: number; pet: Pet; members: Member
 type ExportedTeam = { file: string; sha256: string };
 type Desk = { pet: Pet; sleeping: boolean; passthrough: boolean; preview: Card | null; issue: string | null;
   pose: string; quota_alert: string | null; balance: [string, string, boolean] | null; custom_pose: boolean;
+  builtin_art: boolean; main_pet: boolean;
   keyboard: string | null;
   expected_hash: string | null; wizard: Provider[] };
 const poseMarker: Record<string, string> = { happy: "♥", bored: "…", tired: "↓", starving: "!", sleeping: "Zz" };
@@ -34,7 +35,8 @@ function App() {
     }).catch(() => {});
     return () => { current = false; };
   }, [requestedSize]);
-  const rotated = useRotation(!panel && desk?.pose === "normal", desk?.pet.image ?? "", desk?.keyboard);
+  const rotated = useRotation(!panel && desk?.pose === "normal", desk?.pet.image ?? "", desk?.keyboard ?? null,
+    Boolean(desk?.builtin_art), Boolean(desk?.main_pet));
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [exported, setExported] = useState<ExportedTeam | null>(null);
@@ -43,7 +45,14 @@ function App() {
   const sequence = useRef(0);
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const hovering = useRef(false);
+  const dragged = useRef(false);
+  useEffect(() => {
+    const reset = () => { pointer.current = null; hovering.current = false; };
+    window.addEventListener("blur", reset);
+    return () => window.removeEventListener("blur", reset);
+  }, []);
   const petButton = useRef<HTMLButtonElement | null>(null);
+  const bubble = useBubble();
   const movementSettings = useMovement();
   const { movement } = movementSettings;
   const pose = desk?.pose;
@@ -127,29 +136,38 @@ function App() {
 
   if (!desk) return <p role="status">{message || (panel ? "正在读取桌宠…" : "")}</p>;
   if (!panel) {
-    const art = desk.custom_pose || desk.pose === "normal" ? undefined : poseArt(desk.pose);
+    const art = (desk.builtin_art || desk.main_pet) && !desk.custom_pose && desk.pose !== "normal" ? poseArt(desk.pose) : undefined;
     return (
     <main className="stage" onContextMenu={e => { e.preventDefault(); void action("context_menu"); }}>
       {bubbleOpen && desk.pet.config.bubbles && (desk.balance || desk.quota_alert) &&
-        <div className="quota-alert" role="status">
+        <div className="quota-alert" style={{ backgroundImage: `url("${bubble.image}")` }} role="status">
           {desk.balance && <><span>{desk.balance[0]}{desk.balance[2] ? " · 上次数据" : ""}</span><strong>{desk.balance[1]}</strong></>}
           {desk.quota_alert && <span>{desk.quota_alert}</span>}
         </div>}
       <button ref={petButton} className={"pet" + (desk.custom_pose || art ? "" : " pose-" + desk.pose)}
         aria-label={desk.pet.config.name + "，单击查看额度"} title="单击查看额度 · 拖动移动 · 右键菜单"
         onPointerEnter={() => { hovering.current = true; }}
-        onPointerLeave={() => { hovering.current = false; if (pointer.current) pointer.current = null; }}
-        onPointerDown={e => { if (e.button === 0) pointer.current = { x: e.screenX, y: e.screenY }; }}
+        onPointerLeave={() => { hovering.current = false; }}
+        onPointerDown={e => {
+          if (!e.isPrimary || e.button !== 0) return;
+          dragged.current = false;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          pointer.current = { x: e.screenX, y: e.screenY };
+        }}
         onPointerMove={e => {
           const start = pointer.current;
           if (start && (e.buttons & 1) && Math.hypot(e.screenX - start.x, e.screenY - start.y) > 3) {
             pointer.current = null;
-            void action("drag");
+            dragged.current = true;
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+            void action("drag").finally(() => { pointer.current = null; hovering.current = false; });
           }
         }}
         onPointerUp={() => { pointer.current = null; }}
-        onPointerCancel={() => { pointer.current = null; }}
+        onPointerCancel={() => { pointer.current = null; hovering.current = false; }}
+        onLostPointerCapture={() => { pointer.current = null; }}
         onClick={e => {
+          if (e.detail > 0 && dragged.current) return;
           if (e.detail <= 1) {
             showBubble();
             void invoke("pet_activity").catch(() => {});
@@ -191,10 +209,10 @@ function App() {
       <div className="controls"><button disabled={busy} onClick={() => void action("cancel_share")}>取消</button>
         <button className="primary" disabled={busy} onClick={() => void action("pick_pack")}>选择文件</button></div>
     </section> : desk.wizard.length ? <ShareWizard providers={desk.wizard} done={() => void action("finish_wizard")} /> : <>
-      <ImageEditor base={desk.pet.image} revision={desk} blocked={busy} />
+      <TeamPanel base={desk.pet.image} revision={desk} builtin={desk.builtin_art} />
       <RotationPanel />
+      <BubblePanel {...bubble} />
       <MovementPanel {...movementSettings} />
-      <TeamPanel />
       <div className="controls"><button disabled={busy} aria-pressed={desk.sleeping} onClick={() => void action("toggle_sleep")}>{desk.sleeping ? "唤醒桌宠" : "让它睡觉"}</button>
         <button disabled={busy} aria-pressed={desk.passthrough} onClick={() => void action("toggle_passthrough")}>{desk.passthrough ? "恢复鼠标交互" : "开启点击穿透"}</button></div>
       <p>{desk.passthrough ? "桌宠已穿透鼠标。可在此处或系统托盘恢复。" : "拖动移动，右键打开菜单。可从系统托盘召回。"}</p>

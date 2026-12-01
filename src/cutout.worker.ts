@@ -13,19 +13,19 @@ ort.env.wasm.wasmPaths = { wasm: new URL(wasmUrl, self.location.href).href };
 
 let model: Promise<ort.InferenceSession> | undefined;
 const worker = self as unknown as {
-  onmessage: ((event: MessageEvent<File>) => void) | null;
+  onmessage: ((event: MessageEvent<{ file: File; cutout: boolean }>) => void) | null;
   postMessage: (response: { png: Blob } | { error: string }) => void;
 };
 
-worker.onmessage = async ({ data }) => {
+worker.onmessage = async ({ data: { file, cutout } }) => {
   try {
-    worker.postMessage({ png: await removeBackground(data) });
+    worker.postMessage({ png: await prepareImage(file, cutout) });
   } catch (e) {
     worker.postMessage({ error: e instanceof Error ? e.message : "无法处理这张图像" });
   }
 };
 
-async function removeBackground(file: File) {
+async function prepareImage(file: File, removeBackground: boolean) {
   if (file.size > INPUT_LIMIT) throw new Error("请选择 20 MiB 以内的图像");
   const bitmap = await createImageBitmap(file);
   const ratio = Math.min(1, OUTPUT_SIZE / Math.max(bitmap.width, bitmap.height));
@@ -36,6 +36,7 @@ async function removeBackground(file: File) {
   outContext.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
 
+  if (!removeBackground) return output.convertToBlob({ type: "image/png" });
   const source = outContext.getImageData(0, 0, width, height);
   if (file.type === "image/png" && source.data.some((alpha, i) => i % 4 === 3 && alpha < 255)) {
     return output.convertToBlob({ type: "image/png" });

@@ -6,6 +6,7 @@ use std::{
     fs::File,
     io::{Cursor, Read, Write},
     path::Path,
+    sync::LazyLock,
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
@@ -16,6 +17,9 @@ const JSON_LIMIT: u64 = 16 * 1024;
 const PNG: &str = "assets/base.png";
 const CONFIG: &str = "config.json";
 const MANIFEST: &str = "manifest.json";
+const BUILTIN_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/builtin-pet.png"));
+static CANONICAL_BUILTIN_PNG: LazyLock<Vec<u8>> =
+    LazyLock::new(|| canonical_png(BUILTIN_PNG).expect("valid built-in pet image"));
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,7 +152,7 @@ impl Pet {
                 size: 128,
                 bubbles: true,
             },
-            png: include_bytes!(concat!(env!("OUT_DIR"), "/builtin-pet.png")).to_vec(),
+            png: BUILTIN_PNG.to_vec(),
             poses: BTreeMap::new(),
         }
     }
@@ -170,6 +174,10 @@ impl Pet {
 
     pub fn image(&self, pose: Option<Pose>) -> &[u8] {
         pose.and_then(|pose| self.poses.get(&pose)).unwrap_or(&self.png)
+    }
+
+    pub fn uses_builtin_art(&self) -> bool {
+        self.png == BUILTIN_PNG || self.png == *CANONICAL_BUILTIN_PNG
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -242,6 +250,16 @@ fn check_hash(manifest: &Manifest, name: &str, bytes: &[u8]) -> Result<()> {
     if manifest.files.get(name).is_none_or(|expected| expected != &digest(bytes)) {
         return Err(format!("文件清单或 SHA-256 不匹配：{name}"));
     }
+    Ok(())
+}
+
+pub fn preserve_bad(path: &Path) -> Result<()> {
+    let parent = path.parent().ok_or("无效配置路径")?;
+    let name = path.file_name().ok_or("无效配置文件名")?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(msg)?.as_secs();
+    let folder = tempfile::Builder::new().prefix(&format!("damaged-{stamp}-")).tempdir_in(parent).map_err(msg)?;
+    std::fs::rename(path, folder.path().join(name)).map_err(msg)?;
+    let _ = folder.keep();
     Ok(())
 }
 

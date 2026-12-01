@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { poseArt } from "./rotation";
 
-const labels = {
-  base: "正常站姿", bored: "敲键盘", happy: "额度提升 · 端饭碗",
+export const imageLabels = {
+  normal: "基础形象", bored: "敲键盘", happy: "额度提升 · 端饭碗",
   sleeping: "额度耗尽 · 睡觉", tired: "定时休息 · 累趴",
 };
-type Slot = keyof typeof labels;
+export type ImageSlot = keyof typeof imageLabels;
 type PosePreview = { image: string; custom: boolean };
 
 function asDataUrl(blob: Blob): Promise<string> {
@@ -18,20 +18,42 @@ function asDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+export function usePetImage() {
+  const worker = useRef<Worker | null>(null);
+  useEffect(() => () => { worker.current?.terminate(); worker.current = null; }, []);
+
+  async function prepare(file: File, cutout: boolean): Promise<string> {
+    const png = await new Promise<Blob>((resolve, reject) => {
+      worker.current ??= new Worker(new URL("./cutout.worker.ts", import.meta.url), { type: "module" });
+      worker.current.onmessage = ({ data }: MessageEvent<{ png: Blob } | { error: string }>) => {
+        if ("error" in data) reject(new Error(data.error));
+        else resolve(data.png);
+      };
+      worker.current.onerror = () => {
+        worker.current?.terminate();
+        worker.current = null;
+        reject(new Error("离线图像处理未能启动。"));
+      };
+      worker.current.postMessage({ file, cutout });
+    });
+    return asDataUrl(png);
+  }
+
+  return prepare;
+}
+
 export function ImageEditor({ base, revision, blocked }: { base: string; revision: object; blocked: boolean }) {
-  const [slot, setSlot] = useState<Slot>("base");
+  const [slot, setSlot] = useState<ImageSlot>("normal");
   const [pose, setPose] = useState<PosePreview | null>(null);
   const [candidate, setCandidate] = useState("");
   const [running, setRunning] = useState(false);
   const [notice, setNotice] = useState("");
-  const worker = useRef<Worker | null>(null);
+  const prepare = usePetImage();
   const fileInput = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => () => { worker.current?.terminate(); worker.current = null; }, []);
 
   useEffect(() => {
     setPose(null);
-    if (slot === "base") return;
+    if (slot === "normal") return;
     let current = true;
     invoke<PosePreview>("pose_preview", { pose: slot })
       .then(value => { if (current) setPose(value); })
@@ -39,31 +61,15 @@ export function ImageEditor({ base, revision, blocked }: { base: string; revisio
     return () => { current = false; };
   }, [revision, slot]);
 
-  function pick(file: File) {
+  async function pick(file: File) {
     setNotice("正在本地处理图像…");
     setRunning(true);
     try {
-      worker.current ??= new Worker(new URL("./cutout.worker.ts", import.meta.url), { type: "module" });
-      worker.current.onmessage = async ({ data }: MessageEvent<{ png: Blob } | { error: string }>) => {
-        try {
-          if ("error" in data) throw new Error(data.error);
-          setCandidate(await asDataUrl(data.png));
-          setNotice("预览已生成，确认后应用。");
-        } catch (error) {
-          setNotice(String(error));
-        } finally {
-          setRunning(false);
-        }
-      };
-      worker.current.onerror = () => {
-        worker.current?.terminate();
-        worker.current = null;
-        setNotice("离线抠图运行库未能启动。");
-        setRunning(false);
-      };
-      worker.current.postMessage(file);
+      setCandidate(await prepare(file, true));
+      setNotice("预览已生成，确认后应用。");
     } catch (error) {
       setNotice(String(error));
+    } finally {
       setRunning(false);
     }
   }
@@ -71,7 +77,7 @@ export function ImageEditor({ base, revision, blocked }: { base: string; revisio
   async function apply(png: string | null) {
     setRunning(true);
     try {
-      await invoke("set_pet_image", { pose: slot === "base" ? null : slot, png });
+      await invoke("set_pet_image", { pose: slot === "normal" ? null : slot, png });
       setCandidate("");
       setNotice(png ? "形象已保存。" : "已恢复基础形象。");
     } catch (error) {
@@ -86,27 +92,27 @@ export function ImageEditor({ base, revision, blocked }: { base: string; revisio
       <button className="primary" disabled={running || !!candidate || blocked}
         onClick={() => fileInput.current?.click()}>上传图片</button>
       <label>主宠形象 <select value={slot} disabled={running || !!candidate || blocked}
-        onChange={e => { setSlot(e.target.value as Slot); setNotice(""); }}>
-        {(Object.keys(labels) as Slot[]).map(key => <option key={key} value={key}>{labels[key]}</option>)}
+        onChange={e => { setSlot(e.target.value as ImageSlot); setNotice(""); }}>
+        {(Object.keys(imageLabels) as ImageSlot[]).map(key => <option key={key} value={key}>{imageLabels[key]}</option>)}
       </select></label>
     </div>
     <input ref={fileInput} hidden type="file" accept="image/png,image/jpeg,image/webp"
       disabled={running || !!candidate || blocked} onChange={e => {
         const file = e.currentTarget.files?.[0];
         e.currentTarget.value = "";
-        if (file) pick(file);
+        if (file) void pick(file);
       }} />
-    {(candidate || slot !== "base") && <div className="portrait">
-      <img src={candidate || (pose?.custom ? pose.image : poseArt(slot === "bored" ? "keyboard" : slot)) || base} alt={labels[slot] + "预览"} />
+    {(candidate || slot !== "normal") && <div className="portrait">
+      <img src={candidate || (pose?.custom ? pose.image : poseArt(slot === "bored" ? "keyboard" : slot)) || base} alt={imageLabels[slot] + "预览"} />
     </div>}
     <div className="controls">
       {candidate && <>
         <button className="primary" disabled={running || blocked} onClick={() => void apply(candidate)}>应用形象</button>
         <button disabled={running} onClick={() => { setCandidate(""); setNotice(""); }}>丢弃预览</button>
       </>}
-      {!candidate && slot !== "base" && pose?.custom &&
+      {!candidate && slot !== "normal" && pose?.custom &&
         <button disabled={running || blocked} onClick={() => void apply(null)}>恢复默认状态形象</button>}
     </div>
-    <p role="status">{notice || (slot !== "base" && (pose?.custom ? "使用自定义图像。" : "使用默认状态形象。"))}</p>
+    <p role="status">{notice || (slot !== "normal" && (pose?.custom ? "使用自定义图像。" : "使用默认状态形象。"))}</p>
   </section>;
 }

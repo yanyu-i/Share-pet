@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
+import happy from "../assets/preset/pose-happy.png";
+import keyboardArt from "../assets/preset/pose-keyboard.png";
+import sleeping from "../assets/preset/pose-sleeping.png";
+import tired from "../assets/preset/pose-tired.png";
 
 const storageKey = "share-pet-rotation-v1";
 type Rotation = { enabled: boolean; seconds: number; images: { name: string; url: string }[] };
 const defaults: Rotation = { enabled: true, seconds: 180, images: [] };
-const localArt = import.meta.glob("../assets/local/pose-*.png", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
-export const poseArt = (pose: string) => localArt[`../assets/local/pose-${pose}.png`];
+const presetArt: Partial<Record<string, string>> = { happy, keyboard: keyboardArt, sleeping, tired };
+export const poseArt = (pose: string) => presetArt[pose];
 
 function readRotation(): Rotation {
   try {
@@ -15,7 +19,7 @@ function readRotation(): Rotation {
   return defaults;
 }
 
-export function useRotation(active: boolean, base: string, keyboard?: string | null) {
+export function useRotation(active: boolean, base: string, keyboard: string | null, builtin: boolean, main: boolean) {
   const [rotation, setRotation] = useState(readRotation);
   const [index, setIndex] = useState(0);
   useEffect(() => {
@@ -25,7 +29,7 @@ export function useRotation(active: boolean, base: string, keyboard?: string | n
     window.addEventListener("storage", update);
     return () => window.removeEventListener("storage", update);
   }, []);
-  const choices = [base, keyboard || poseArt("keyboard"), ...rotation.images.map(image => image.url)].filter(Boolean);
+  const choices = [base, keyboard || (builtin || main ? keyboardArt : ""), ...(builtin || main ? rotation.images.map(image => image.url) : [])].filter(Boolean);
   const count = choices.length;
   useEffect(() => {
     setIndex(0);

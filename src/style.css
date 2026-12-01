@@ -41,9 +41,9 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; } dd { margi
 .pose-tired img { transform: scaleY(.9); filter: saturate(.75); }
 .pose-starving img { transform: rotate(-14deg); filter: saturate(.45); }
 .pose-sleeping img { transform: rotate(-9deg); opacity: .8; }
-.quota-alert { position: relative; grid-row: 1; align-self: end; width: min(94%, 185px); z-index: 1; margin: 0 0 12px !important; padding: 8px 10px; background: #eff7ff; color: #263b69; border: 2px solid #aac6ef; border-radius: 44% 42% 38% 39% / 35% 42% 33% 40%; box-shadow: 0 3px 0 #dbe9ff; font-size: 12px; line-height: 1.15; pointer-events: none; }
-.quota-alert::after { content: ""; position: absolute; left: 38%; bottom: -8px; width: 15px; height: 12px; border: 2px solid #aac6ef; border-radius: 50%; background: #eff7ff; }
-.quota-alert span, .quota-alert strong { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
+.quota-alert { position: relative; grid-row: 1; align-self: end; width: min(96%, 225px); height: 100px; z-index: 1; padding: 13px 23px 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: center / 100% 100% no-repeat; color: #282236; text-shadow: 0 0 3px white, 0 0 5px white; font-size: 12px; line-height: 1.15; pointer-events: none; }
+.bubble-sample { display: grid; place-items: center; width: min(100%, 225px); height: 100px; margin-block: 8px; background: center / 100% 100% no-repeat; color: #282236; text-shadow: 0 0 3px white, 0 0 5px white; }
+.quota-alert span, .quota-alert strong { max-width: 100%; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
 .quota-alert strong { margin-block: 3px; font-size: 19px; font-variant-numeric: tabular-nums; -webkit-line-clamp: 2; }
 .quota-panel .rotation-switch { display: inline; width: auto; }
 .rotation-time { align-items: end; margin: 10px 0; }
@@ -67,6 +67,9 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; } dd { margi
 .quota-reference label { flex: 1 1 90px; }
 .quota-account { padding: 8px 0 12px; border-bottom: 1px solid #cdd7d1; }
 .quota-account h3 { margin: 4px 0; font-size: 16px; }
+.pet-heading { align-items: center; }
+.pet-heading h3 { overflow-wrap: anywhere; }
+.new-pet-form > details { margin-block: 10px; }
 .pet-size { display: flex; gap: 10px; align-items: center; margin: 8px 0; }
 .pet-size label, .pet-size output { white-space: nowrap; font-size: 13px; }
 .pet-size output { min-width: 49px; text-align: right; font-variant-numeric: tabular-nums; }

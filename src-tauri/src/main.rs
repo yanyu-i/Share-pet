@@ -10,7 +10,7 @@ use quota::{Preferences, Provider, Quota};
 use sharing::Content;
 use team::{Team, TeamState};
 use serde::Serialize;
-use std::{path::{Path, PathBuf}, sync::Mutex, time::{Duration, Instant}};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::Mutex, time::{Duration, Instant}};
 use tauri::{menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 type Result<T> = pack::Result<T>;
@@ -29,10 +29,18 @@ struct Desk {
     passthrough: bool,
     issue: Option<String>,
     saved: PathBuf,
+    can_save_pet: bool,
     app_data: PathBuf,
     expected_hash: Option<String>,
     wizard: Vec<Provider>,
     started_at: Instant,
+}
+
+impl Desk {
+    fn save_pet(&self, pet: &Pet) -> Result<()> {
+        if !self.can_save_pet { return Err("请先备份无法读取的主宠文件".into()); }
+        pack::save_atomic(&self.saved, &pet.encode()?)
+    }
 }
 
 type Shared = Mutex<Desk>;
@@ -80,6 +88,8 @@ struct Snapshot {
     quota_alert: Option<String>,
     balance: Option<(String, String, bool)>,
     custom_pose: bool,
+    builtin_art: bool,
+    main_pet: bool,
     keyboard: Option<String>,
     expected_hash: Option<String>,
     wizard: Vec<Provider>,
@@ -209,6 +219,8 @@ fn snapshot(state: State<Shared>, quota: State<Quota>, team_state: State<TeamSta
         passthrough: desk.passthrough, issue: desk.issue.clone(), pose, quota_alert,
         balance: quota.balance_text(team.get(slot)?.provider),
         custom_pose: source.poses.contains_key(&pose),
+        builtin_art: source.uses_builtin_art(),
+        main_pet: slot == 0,
         keyboard: source.poses.get(&Pose::Bored).map(|bytes| png_url(bytes)),
         expected_hash: (window.label() == "settings").then(|| desk.expected_hash.clone()).flatten(),
         wizard: if window.label() == "settings" { desk.wizard.clone() } else { Vec::new() },
@@ -233,14 +245,7 @@ fn pose_preview(state: State<Shared>, pose: Pose) -> Result<PosePreview> {
 #[tauri::command]
 async fn set_pet_image(app: AppHandle, pose: Option<Pose>, png: Option<String>) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let png = png.map(|url| {
-            let encoded = url.strip_prefix("data:image/png;base64,").ok_or("图像须为 PNG")?;
-            if encoded.len() > 12 * 1024 * 1024 {
-                return Err("图像过大".into());
-            }
-            let bytes = STANDARD.decode(encoded).map_err(|_| "图像数据无效")?;
-            pack::canonical_png(&bytes)
-        }).transpose()?;
+        let png = png.as_deref().map(decode_pet_image).transpose()?;
         let shared = app.state::<Shared>();
         let mut desk = shared.lock().map_err(|_| "桌宠状态不可用")?;
         let mut pet = desk.pet.clone();
@@ -253,13 +258,52 @@ async fn set_pet_image(app: AppHandle, pose: Option<Pose>, png: Option<String>) 
             }
             (None, None) => return Err("请先选择基础图像".into()),
         }
-        pack::save_atomic(&desk.saved, &pet.encode()?)?;
+        desk.save_pet(&pet)?;
         desk.pet = pet;
         desk.issue = None;
         drop(desk);
         changed(&app);
         Ok(())
     }).await.map_err(|e| e.to_string())?
+}
+
+fn decode_pet_image(url: &str) -> Result<Vec<u8>> {
+    let encoded = url.strip_prefix("data:image/png;base64,").ok_or("图像须为 PNG")?;
+    if encoded.len() > 12 * 1024 * 1024 { return Err("图像过大".into()); }
+    let bytes = STANDARD.decode(encoded).map_err(|_| "图像数据无效")?;
+    pack::canonical_png(&bytes)
+}
+
+fn prepare_new_pet(mut pet: Pet, mut images: BTreeMap<Pose, String>) -> Result<Pet> {
+    if let Some(base) = images.remove(&Pose::Normal) {
+        pet.png = decode_pet_image(&base)?;
+        pet.poses.clear();
+        pet.config.author = "本机用户".into();
+    }
+    for (pose, image) in images {
+        pet.poses.insert(pose, decode_pet_image(&image)?);
+    }
+    Ok(pet)
+}
+
+#[test]
+fn custom_new_pet_keeps_its_own_images_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut team = Team::open(dir.path().into()).unwrap();
+    let mut main = Pet::builtin();
+    main.poses.insert(Pose::Sleeping, main.png.clone());
+    let custom = include_bytes!("../../assets/blue-pet.png");
+    let images = BTreeMap::from([(Pose::Normal, png_url(custom)), (Pose::Happy, png_url(custom))]);
+    let pet = prepare_new_pet(main.clone(), images).unwrap();
+    let (slot, _) = team.add(pet, None, Some("新图桌宠".into())).unwrap();
+    let saved = Team::open(dir.path().into()).unwrap();
+    let pet = saved.image_source(slot, &main).unwrap();
+    assert!(main.uses_builtin_art());
+    assert!(!pet.uses_builtin_art());
+    assert_eq!(pet.image(Some(Pose::Sleeping)), pack::canonical_png(custom).unwrap());
+    assert_eq!(pet.poses.len(), 1);
+    assert_eq!(pet.image(Some(Pose::Happy)), pet.png);
+    assert!(prepare_new_pet(main, BTreeMap::from([(Pose::Normal, "invalid".into())])).is_err());
 }
 
 fn load_preview(app: &AppHandle, path: PathBuf, expected: Option<String>) -> Result<()> {
@@ -351,9 +395,10 @@ fn commit_preview(app: &AppHandle, id: &str, install: bool) -> Result<Option<Tea
             windows = Some((active.config.name.clone(), installed.extra_windows(), desk.passthrough));
             *team = installed;
             desk.saved = saved;
+            desk.can_save_pet = true;
             desk.wizard = wizard;
         } else {
-            pack::save_atomic(&desk.saved, &active.encode()?)?;
+            desk.save_pet(&active)?;
         }
         desk.pet = active;
         desk.sleeping = false;
@@ -552,17 +597,42 @@ fn team_report(state: State<Shared>, team_state: State<TeamState>) -> Result<Vec
 }
 
 #[tauri::command]
-async fn team_add(app: AppHandle, provider: Option<Provider>) -> Result<()> {
+async fn team_add(app: AppHandle, provider: Option<Provider>, name: Option<String>, preset: Option<bool>, images: Option<BTreeMap<Pose, String>>) -> Result<()> {
     let (pet, passthrough) = {
         let shared = app.state::<Shared>();
         let desk = shared.lock().map_err(|_| "桌宠状态不可用")?;
-        (desk.pet.clone(), desk.passthrough)
+        let pet = if preset == Some(true) { Pet::builtin() } else { desk.pet.clone() };
+        (pet, desk.passthrough)
     };
-    let (slot, name) = app.state::<TeamState>().lock().map_err(|_| "小队状态不可用")?.add(pet, provider)?;
-    let created = team::create_window(&app, slot, name, false)?;
-    created.set_ignore_cursor_events(passthrough).map_err(|e| e.to_string())?;
+    let handle = app.clone();
+    let (slot, name) = tauri::async_runtime::spawn_blocking(move || {
+        let pet = prepare_new_pet(pet, images.unwrap_or_default())?;
+        handle.state::<TeamState>().lock().map_err(|_| "小队状态不可用")?.add(pet, provider, name)
+    }).await.map_err(|error| error.to_string())??;
+    if let Err(error) = team::create_window(&app, slot, name, false)
+        .and_then(|window| window.set_ignore_cursor_events(passthrough).map_err(|e| e.to_string())) {
+        report(&app, format!("桌宠已保存。若窗口未显示，请尝试召回：{error}"));
+    }
     changed(&app);
     Ok(())
+}
+
+#[tauri::command]
+async fn team_rename(app: AppHandle, slot: u8, name: String) -> Result<()> {
+    let name = team::valid_name(&name)?;
+    if slot == 0 {
+        let state = app.state::<Shared>();
+        let mut desk = state.lock().map_err(|_| "桌宠状态不可用")?;
+        let mut next = desk.pet.clone();
+        next.config.name = name.clone();
+        desk.save_pet(&next)?;
+        desk.pet = next;
+    } else {
+        app.state::<TeamState>().lock().map_err(|_| "小队状态不可用")?.rename(slot, name.clone())?;
+    }
+    let title_result = app.get_webview_window(&team::window_label(slot)).map_or(Ok(()), |window| window.set_title(&name));
+    changed(&app);
+    title_result.map_err(|error| format!("名称已保存，窗口标题更新失败：{error}"))
 }
 
 #[tauri::command]
@@ -573,7 +643,7 @@ async fn team_resize(app: AppHandle, slot: u8, size: u16) -> Result<()> {
             let mut desk = shared.lock().map_err(|_| "桌宠状态不可用")?;
             let mut pet = desk.pet.clone();
             pet.config.size = size;
-            pack::save_atomic(&desk.saved, &pet.encode()?)?;
+            desk.save_pet(&pet)?;
             desk.pet = pet;
         } else {
             app.state::<TeamState>().lock().map_err(|_| "小队状态不可用")?.resize(slot, size)?;
@@ -615,8 +685,22 @@ fn team_set(app: AppHandle, team_state: State<TeamState>, slot: u8, entry: team:
 
 #[tauri::command]
 fn team_recall(app: AppHandle, team_state: State<TeamState>, slot: u8) -> Result<()> {
-    let old = team_state.lock().map_err(|_| "小队状态不可用")?.get(slot)?;
-    let w = window(&app, &team::window_label(slot))?;
+    let state = app.state::<Shared>();
+    let desk = state.lock().map_err(|_| "桌宠状态不可用")?;
+    let team = team_state.lock().map_err(|_| "小队状态不可用")?;
+    let old = team.get(slot)?;
+    let name = team.image_source(slot, &desk.pet)?.config.name.clone();
+    let passthrough = desk.passthrough;
+    drop(team);
+    drop(desk);
+    let w = match app.get_webview_window(&team::window_label(slot)) {
+        Some(window) => window,
+        None => {
+            let window = team::create_window(&app, slot, name, old.hidden)?;
+            window.set_ignore_cursor_events(passthrough).map_err(|e| e.to_string())?;
+            window
+        }
+    };
     team::place(&w, slot)?;
     if old.hidden {
         team_set(app, team_state, slot, team::Entry { hidden: false, ..old })?;
@@ -679,14 +763,25 @@ fn main() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let active = sharing::active_root(&dir)?;
+            let mut issues = Vec::new();
+            let active = sharing::active_root(&dir).unwrap_or_else(|error| {
+                let _ = pack::preserve_bad(&dir.join("active-profile"));
+                issues.push(format!("无法读取活动小队，已使用默认目录：{error}"));
+                dir.clone()
+            });
             let saved = active.join("active.petpack");
-            let (mut pet, mut issue) = if saved.exists() {
+            let mut can_save_pet = true;
+            let (mut pet, issue) = if saved.exists() {
                 match pack::read_limited(&saved).and_then(|b| Pet::parse(&b)) {
                     Ok(p) => (p, None),
-                    Err(e) => (Pet::builtin(), Some(format!("读取上次宠物失败，已显示内置形象。{e}"))),
+                    Err(e) => {
+                        can_save_pet = pack::preserve_bad(&saved).is_ok();
+                        (Pet::builtin(), Some(format!("读取上次宠物失败，已显示内置形象。{e}。{}",
+                            if can_save_pet { "原文件已备份" } else { "原文件保留，暂不能保存主宠" })))
+                    }
                 }
             } else { (Pet::builtin(), None) };
+            issues.extend(issue);
             let preset_applied = dir.join("dafeiyu-preset-v1");
             if env!("SHARE_PET_BUILTIN_NAME") != "小蓝团" && !preset_applied.exists() {
                 let update = (|| {
@@ -696,17 +791,18 @@ fn main() {
                     pack::save_atomic(&preset_applied, b"1\n")
                 })();
                 if let Err(error) = update {
-                    issue = Some(format!("更新本机预设失败。{error}"));
+                    issues.push(format!("更新本机预设失败。{error}"));
                 }
             }
             let pet_title = pet.config.name.clone();
-            let team = Team::open(active)?;
+            let team = Team::recover(active, &mut issues)?;
             let hide_main = team.get(0)?.hidden;
             let additional = team.extra_windows();
             app.manage(Mutex::new(team));
-            app.manage(Quota::open(dir.join("quota-settings.json"), app.config().identifier.clone())?);
-            app.manage(Mutex::new(Desk { pet, pending: None, sleeping: false, passthrough: false, issue, saved,
-                app_data: dir, expected_hash: None, wizard: Vec::new(), started_at: Instant::now() }));
+            app.manage(Quota::open(dir.join("quota-settings.json"), app.config().identifier.clone(), &mut issues)?);
+            app.manage(Mutex::new(Desk { pet, pending: None, sleeping: false, passthrough: false,
+                issue: (!issues.is_empty()).then(|| issues.join("\n")), saved,
+                can_save_pet, app_data: dir, expected_hash: None, wizard: Vec::new(), started_at: Instant::now() }));
             // The webview can invoke snapshot as soon as it starts.
             for mut config in app.config().app.windows.clone() {
                 if config.label == "pet" {
@@ -716,11 +812,19 @@ fn main() {
                 WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;
             }
             for (slot, name, hidden) in additional {
-                team::create_window(app.handle(), slot, name, hidden)?;
+                if let Err(error) = team::create_window(app.handle(), slot, name, hidden) {
+                    let state = app.state::<Shared>();
+                    let mut desk = state.lock().map_err(|_| "桌宠状态不可用")?;
+                    let issue = desk.issue.get_or_insert_with(String::new);
+                    issue.push_str(&format!("\n副宠 {slot}：{error}"));
+                }
             }
             let tray_menu = menu(app.handle())?;
             TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone())
                 .menu(&tray_menu).tooltip("Share Pet · 设置与召回").build(app)?;
+            if app.state::<Shared>().lock().is_ok_and(|desk| desk.issue.is_some()) {
+                let _ = show_settings(app.handle());
+            }
             open_argument(app.handle(), std::env::args_os().map(PathBuf::from), &std::env::current_dir()?);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -773,7 +877,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![snapshot, settings, drag, fit_pet, walk_step, context_menu, toggle_sleep,
             toggle_passthrough, pick_pack, finish_preview, export_pack, pose_preview, set_pet_image,
             quota_report, quota_refresh, quota_connect, quota_disconnect, quota_preferences, pet_activity,
-            team_report, team_add, team_remove, team_resize, team_set, team_recall, export_team, cancel_share, finish_wizard])
+            team_report, team_add, team_remove, team_rename, team_resize, team_set, team_recall, export_team, cancel_share, finish_wizard])
         .run(tauri::generate_context!())
         .expect("无法启动 Share Pet");
 }

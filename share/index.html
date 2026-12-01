@@ -19,8 +19,9 @@
         <a class="primary" id="pack">下载宠物包</a>
         <a id="open">已下载，打开 Share Pet</a>
       </div>
-      <p id="install-note" hidden>首次使用？<a id="installer">下载 Windows 安装程序</a>。安装后回到此页点「打开 Share Pet」。</p>
-      <details><summary>整包 SHA-256</summary><code id="digest"></code></details>
+      <p id="pack-host"></p>
+      <p>首次使用？<a href="https://github.com/yanyu-i/Share-pet/releases">下载 Windows 安装程序</a>。安装后回到此页点「打开 Share Pet」。</p>
+      <details><summary>整包 SHA-256</summary><p>用于核对下载的文件与分享链接中的摘要一致。</p><code id="digest"></code></details>
     </section>
     <section id="create" hidden>
       <h1>制作桌宠分享链接</h1>
@@ -28,7 +29,6 @@
       <form id="builder">
         <label>宠物包 HTTPS 地址<input id="pack-url" type="url" required maxlength="2048"></label>
         <label>整包 SHA-256<input id="sha" required pattern="[0-9a-fA-F]{64}" maxlength="64"></label>
-        <label>Windows 安装程序 HTTPS 地址（可选）<input id="installer-url" type="url" maxlength="2048"></label>
         <button class="primary">生成链接</button>
       </form>
       <p id="problem" role="alert"></p>

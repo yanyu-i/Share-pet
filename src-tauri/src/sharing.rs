@@ -127,6 +127,7 @@ pub fn active_root(base: &Path) -> Result<PathBuf> {
 }
 
 pub fn apply_team(base: &Path, bundle: &Bundle) -> Result<(Team, PathBuf)> {
+    if active_root(base).is_err() { pack::preserve_bad(&base.join(PROFILE))?; }
     let profiles = base.join(PROFILES);
     std::fs::create_dir_all(&profiles).map_err(|e| e.to_string())?;
     let staged = tempfile::Builder::new().prefix("team-").tempdir_in(&profiles).map_err(|e| e.to_string())?;
